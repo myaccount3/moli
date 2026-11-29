@@ -1756,6 +1756,17 @@ impl PageScriptHost {
     ) -> ChildLiveDocumentParserStartResult {
         let owner = FrameDocumentOwner::new(owner_local_window_id, owner_document_id);
         self.child_document_parsers.clear(owner);
+        // A freshly created Document defaults to `complete` in moli-dom, but
+        // a Document whose markup is about to be parsed must report `loading`
+        // to scripts running during the parse (document.readyState and the
+        // DOMContentLoaded-vs-setTimeout branch in modern script loaders both
+        // depend on this). Reset it here, before any parser-owned script can
+        // observe it. `document.open()` performs the same reset in
+        // start_open_child_parser.
+        let _ = self.set_dom_document_ready_state_for_handle(
+            document_handle,
+            crate::dom::native::DocumentReadyState::Loading,
+        );
         let mut parser = if is_xml_document {
             DocumentParserSession::start_finite_live_xml_document(
                 document_base_url,

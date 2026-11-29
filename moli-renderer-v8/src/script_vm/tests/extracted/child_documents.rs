@@ -1693,6 +1693,50 @@ async fn child_srcdoc_inline_classic_script_runs_as_frame_script_job() {
     );
 }
 #[tokio::test]
+async fn child_inline_script_observes_loading_ready_state_during_parse() {
+    // Regression: a freshly created child Document defaults to `complete` in
+    // moli-dom. When its markup is parsed, scripts that run during the parse
+    // must observe `document.readyState === "loading"` (as in browsers).
+    // Modern script loaders (e.g. Next.js RSC) branch on this: seeing
+    // `complete` makes them register the buffer-clearing handler with
+    // setTimeout instead of DOMContentLoaded, breaking bootstrap ordering.
+    let mut vm = new_storage_test_vm("https://child-ready-state-driver.test/");
+    vm.eval(
+        r#"
+(() => {
+  globalThis.__childReadyStateEvents = [];
+  const root = document.documentElement || document.appendChild(document.createElement("html"));
+  const body = document.body || root.appendChild(document.createElement("body"));
+  const frame = document.createElement("iframe");
+  frame.srcdoc = `
+    <script>parent.__childReadyStateEvents.push(document.readyState);<\/script>
+  `;
+  body.appendChild(frame);
+})()
+"#,
+    )
+    .expect("child ready-state driver setup should evaluate");
+    run_realm_prerequisite_then_expected_child_frame_semantic_turn_for_test(
+        &mut vm,
+        ChildFrameSemanticTurnKind::NavigationCommit,
+        "child ready-state srcdoc should commit before parser work",
+    )
+    .await;
+    run_realm_prerequisite_then_expected_child_frame_semantic_turn_for_test(
+        &mut vm,
+        ChildFrameSemanticTurnKind::DocumentScriptReady,
+        "child ready-state inline scripts should execute from DocumentScriptReady",
+    )
+    .await;
+
+    assert_eq!(
+        vm.eval("__childReadyStateEvents.join('|')")
+            .expect("child ready-state events should evaluate"),
+        "loading",
+        "inline scripts executing during child parsing must observe a loading document"
+    );
+}
+#[tokio::test]
 async fn child_lifecycle_queues_only_the_ready_sibling_for_host_load() {
     // Production PageVms install their ResourceRequestClient before child parser work can
     // publish a concrete fetch-start task. Keep this low-level fixture on the
