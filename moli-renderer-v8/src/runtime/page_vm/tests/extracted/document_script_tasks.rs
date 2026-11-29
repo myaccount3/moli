@@ -774,6 +774,110 @@ globalThis.__childClassicAsyncWaitValue = 41;
     .await;
 }
 #[tokio::test]
+async fn page_vm_child_async_classic_first_script_without_reserved_realm_is_admitted() {
+    // Regression: an async classic script can be the first parser work in a
+    // freshly committed child Document (e.g. a Next.js/Turbopack flyout).
+    // The async admission path used to require an already-reserved realm, so
+    // every such script was dropped before its fetch could start. No inline
+    // script precedes this one, which is the exact condition that used to fail.
+    run_page_vm_async_test(async move {
+        let (base_url, server) = spawn_path_response_http_server(vec![(
+            "/first-async-classic.js",
+            "HTTP/1.1 200 OK",
+            r#"
+parent.__firstAsyncClassicRuns = (parent.__firstAsyncClassicRuns || 0) + 1;
+globalThis.__firstAsyncClassicValue = 41;
+"#
+            .to_owned(),
+            Duration::ZERO,
+        )])
+        .await;
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let document_url = Url::parse(&format!("{base_url}/page")).expect("page url");
+        let page_vm = test_page_vm_with_loader_and_document_url(&loader, Vec::new(), document_url);
+        let local_executor = page_vm.local_executor.clone();
+
+        let (value, completion_source) = local_executor
+            .run(async move {
+                let mut page_vm = page_vm;
+                let script_url = format!("{base_url}/first-async-classic.js");
+                page_vm.vm_mut().eval(&format!(
+                    r#"
+globalThis.__firstAsyncClassicRuns = 0;
+const frame = document.createElement("iframe");
+frame.srcdoc = `<script id="only-async" async src="{script_url}"><\/script>`;
+document.body.appendChild(frame);
+"#
+                ))?;
+
+                // Commit the child navigation. No inline script runs first, so
+                // the async handoff must reserve the realm itself.
+                assert!(
+                    page_vm
+                        .run_exact_selected_page_task_for_test(
+                            PageSelectedTaskTestSelector::ChildNavigationCommit,
+                            &loader,
+                        )
+                        .await?,
+                    "child srcdoc must publish one exact navigation commit",
+                );
+
+                // The async classic fetch must be admitted and reach the
+                // network even though no realm was reserved by earlier work.
+                if !page_vm
+                    .page_resource_completion_queue()
+                    .has_ready_completion()
+                {
+                    let arrived = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        wait_for_typed_page_resource_completion(&mut page_vm),
+                    )
+                    .await
+                    .expect("first async classic fetch should reach the network before timeout");
+                    assert!(
+                        arrived,
+                        "first async classic completion sender closed early"
+                    );
+                }
+                let turn = run_next_resource_completion_as_typed_page_turn(&mut page_vm)?;
+                let source = turn.action.source();
+
+                // Drain the realm-materialization and DocumentScriptReady turns
+                // so the script actually executes.
+                for _ in 0..8 {
+                    if page_vm
+                        .run_next_child_frame_task_source_for_semantic_test()
+                        .await
+                        .is_none()
+                    {
+                        break;
+                    }
+                }
+                let value = page_vm
+                    .vm_mut()
+                    .eval("String(parent.__firstAsyncClassicRuns)")?;
+                Ok::<_, anyhow::Error>((value, source))
+            })
+            .await
+            .expect("child first async classic admission regression test should run");
+
+        assert_eq!(
+            completion_source,
+            RendererOwnerResourceActivitySource::ChildClassicScript,
+            "the first async classic script must be admitted as a classic script fetch"
+        );
+        assert_eq!(
+            value, "1",
+            "the async classic script must execute when it is the first child-frame script"
+        );
+        server
+            .await
+            .expect("first async classic regression server should finish");
+    })
+    .await;
+}
+#[tokio::test]
 async fn page_vm_child_defer_classic_preserves_document_order_when_second_source_finishes_first() {
     run_page_vm_async_test(async move {
         let (base_url, server) = spawn_concurrent_path_response_http_server(vec![

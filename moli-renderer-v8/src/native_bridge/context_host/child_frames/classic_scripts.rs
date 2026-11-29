@@ -228,6 +228,16 @@ impl PageScriptHost {
         {
             return false;
         }
+        // An async classic script may be the first script work discovered in
+        // a freshly committed child Document. Unlike parser-blocking scripts
+        // (which reserve their realm through the scheduler bridge) this path
+        // previously *required* a realm to already be reserved, so a child
+        // frame that had not yet materialized a window lost every async
+        // script. Reserve it lazily here, matching the canonical
+        // `ensure_child_realm` pattern used by the other child script paths.
+        if self.frame_owner_store.ensure_child_realm(handle).is_none() {
+            return false;
+        }
         let Some((owner, realm_id)) = self
             .frame_owner_store
             .current_child_document_task_owner_reserved_realm(handle)
