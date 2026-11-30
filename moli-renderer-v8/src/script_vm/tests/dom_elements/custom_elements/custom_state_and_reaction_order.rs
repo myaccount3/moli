@@ -1183,6 +1183,52 @@ fn element_aria_element_reference_reflection_preserves_assigned_value() {
 }
 
 #[test]
+fn element_aria_element_reference_reflection_reads_content_attribute_idrefs() {
+    // Regression: the reflection getters (ariaLabelledByElements et al.) used to
+    // only read a private slot populated by the JS setter. For IDREFs coming
+    // from parsed HTML/setAttribute they returned an empty array. Since an
+    // empty JS array is truthy, in-page accessible-name consumers (Playwright)
+    // never ran their own IDREF fallback, so a role="complementary" element
+    // with aria-labelledby appeared to have no accessible name.
+    let mut vm = new_storage_test_vm("https://example.com/");
+
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              if (!document.documentElement) {
+                document.appendChild(document.createElement("html"));
+              }
+              if (!document.body) {
+                document.documentElement.appendChild(document.createElement("body"));
+              }
+              document.body.innerHTML = `
+                <h2 id="label-one">One</h2>
+                <span id="label-two">Two</span>
+                <div id="panel" role="complementary"
+                     aria-labelledby="label-one label-two"
+                     aria-activedescendant="label-two"
+                     aria-controls="missing-id"></div>
+              `;
+              const panel = document.getElementById("panel");
+              const refs = panel.ariaLabelledByElements;
+              return [
+                Array.isArray(refs),
+                refs.length,
+                refs[0] === document.getElementById("label-one"),
+                refs[1] === document.getElementById("label-two"),
+                panel.ariaActiveDescendantElement === document.getElementById("label-two"),
+                panel.ariaControlsElements.length
+              ].join("|");
+            })()
+            "#,
+        )
+        .expect("ARIA content-attribute IDREF reflection probe should evaluate");
+
+    assert_eq!(result, "true|2|true|true|true|0");
+}
+
+#[test]
 fn custom_element_attach_internals_exposes_element_internals_surface() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

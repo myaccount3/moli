@@ -1686,6 +1686,43 @@ fn aria_element_reference_is_singular(attribute: &str) -> bool {
     attribute == "aria-activedescendant"
 }
 
+/// Resolve the IDREFs in an ARIA reference content attribute (for example
+/// `aria-labelledby="title-1 title-2"`) into element handles. Browsers expose
+/// these attributes as live element references, so the JS reflection
+/// properties (`ariaLabelledByElements` and friends) must reflect the content
+/// attribute, not only values explicitly assigned from script.
+fn aria_element_reference_handles_from_attribute(
+    runtime: &PageScriptHost,
+    owner: DomHandle,
+    attribute: &str,
+) -> Vec<DomHandle> {
+    let Some(value) = runtime.dom_host().get_attribute(owner, attribute) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for id in value.split_whitespace() {
+        let Some(candidate) = element_by_id_including_disconnected(runtime, owner, id) else {
+            continue;
+        };
+        if !element_reference_is_in_valid_scope(runtime, owner, candidate) {
+            continue;
+        }
+        // Mirror `reflected_element_attribute_handle`: an ID target that is
+        // itself a reference chain must resolve for the reference to be live.
+        if runtime
+            .dom_host()
+            .resolve_reference_target_chain(candidate)
+            .is_none()
+        {
+            continue;
+        }
+        if !result.contains(&candidate) {
+            result.push(candidate);
+        }
+    }
+    result
+}
+
 fn aria_element_reference_attribute_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1703,10 +1740,35 @@ fn aria_element_reference_attribute_getter_callback<'s>(
         rv.set(value);
         return;
     }
+
+    // No value was assigned from script. Reflect the content attribute so
+    // HTML-parsed IDREFs (e.g. aria-labelledby) are visible here too. Before
+    // this, the getter returned an empty list for such attributes; because an
+    // empty JS array is truthy, in-page accessible-name consumers such as
+    // Playwright never ran their own IDREF fallback and saw an unnamed element.
+    let Ok((runtime_ptr, handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        if aria_element_reference_is_singular(&attribute) {
+            rv.set_null();
+        } else {
+            rv.set(v8::Array::new(scope, 0).into());
+        }
+        return;
+    };
+    let handles =
+        aria_element_reference_handles_from_attribute(unsafe { &*runtime_ptr }, handle, &attribute);
+
     if aria_element_reference_is_singular(&attribute) {
-        rv.set_null();
+        crate::native_bridge::set_wrapped_handle_or_null_for_receiver(
+            scope,
+            &mut rv,
+            runtime_ptr,
+            args.this(),
+            handles.into_iter().next(),
+        );
     } else {
-        rv.set(v8::Array::new(scope, 0).into());
+        crate::native_bridge::set_wrapped_handle_array(scope, &mut rv, runtime_ptr, &handles);
     }
 }
 
