@@ -1766,6 +1766,58 @@ async fn storage_set_cookies_keeps_cookie_store_available_after_lock_holder_pani
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn storage_set_cookies_domain_dot_encodes_host_only_flag() {
+    // CDP's structured `domain` field carries the host-only flag in its
+    // leading dot (Chromium DomainIsHostOnly). A bare domain must round-trip
+    // back as a bare domain (host-only cookie); a dot-prefixed domain must
+    // round-trip with the dot (domain cookie). This is what lets Playwright's
+    // storage_state() restore cookies without silently widening their scope
+    // or dropping __Host- cookies.
+    let mut ctx = TestContext::new();
+    {
+        let fixture_value = Some(BrowserContext::new("BID-HOSTONLY".into()));
+        ctx.with_fixture(|conn| {
+            conn.browser_context = fixture_value;
+        });
+    }
+
+    ctx.process_async(json!({
+        "id": 130,
+        "method": "Storage.setCookies",
+        "params": {
+            "browserContextId": "BID-HOSTONLY",
+            "cookies": [
+                { "name": "host_only", "value": "1", "domain": "example.com", "path": "/" },
+                { "name": "domain_cookie", "value": "2", "domain": ".example.com", "path": "/" }
+            ]
+        }
+    }))
+    .await;
+    ctx.expect_result(130, json!({}), None);
+
+    ctx.process_async(json!({
+        "id": 131,
+        "method": "Storage.getCookies",
+        "params": { "browserContextId": "BID-HOSTONLY" }
+    }))
+    .await;
+    let response = ctx.take_response_by_id(131);
+    let cookies = response["result"]["cookies"]
+        .as_array()
+        .expect("stored cookies");
+    let domain_of = |name: &str| {
+        cookies
+            .iter()
+            .find(|cookie| cookie["name"] == name)
+            .and_then(|cookie| cookie["domain"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(domain_of("host_only"), "example.com");
+    assert_eq!(domain_of("domain_cookie"), ".example.com");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn storage_set_cookies_accepts_leading_dot_domain() {
     let mut ctx = TestContext::new();
     {
@@ -2135,7 +2187,11 @@ async fn storage_clear_data_for_origin_clears_cookies_visible_to_origin() {
         .iter()
         .map(|cookie| cookie["name"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
-    assert_eq!(names, vec!["sibling", "other"]);
+    // `shared` was set with domain "example.com" (no leading dot), i.e. a
+    // host-only cookie for example.com. It is not visible to app.example.com,
+    // so clearDataForOrigin(app.example.com) must not remove it -- matching
+    // Chromium's Storage.clearDataForOrigin cookie visibility.
+    assert_eq!(names, vec!["shared", "sibling", "other"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3981,7 +4037,7 @@ async fn storage_delete_cookies_respects_optional_path_filter() {
             "cookies": [{
                 "name": "sid",
                 "value": "root",
-                "domain": ".example.com",
+                "domain": "example.com",
                 "path": "/",
                 "size": 7
             }]
