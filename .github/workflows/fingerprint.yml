@@ -18,6 +18,7 @@ on:
       - rust-toolchain
       - moli-curl/**
       - moli-fetch/**
+      - vendor/curl-rust/**
       - moli/src/cli.rs
       - moli/src/config.rs
       - .github/workflows/fingerprint.yml
@@ -54,3 +55,31 @@ jobs:
         env:
           MOLI_BIN: ${{ github.workspace }}/target/debug/moli
         run: python3 scripts/check_fingerprint.py
+
+  fingerprint-aarch64:
+    name: JA4 / Akamai + CDN (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    continue-on-error: true
+    env:
+      CARGO_INCREMENTAL: "0"
+      AWS_LC_SYS_STATIC: "1"
+      AWS_LC_SYS_USE_SYSTEM: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: |
+          toolchain=$(tr -d '[:space:]' < rust-toolchain)
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+      - name: Build moli
+        run: cargo build --locked -p moli
+      - name: Assert pinned fingerprints
+        env:
+          MOLI_BIN: ${{ github.workspace }}/target/debug/moli
+        run: python3 scripts/check_fingerprint.py
+      - name: Assert chrome152 can fetch the Outlook CDN
+        run: |
+          url="https://res.public.onecdn.static.microsoft/owamail/hashed-v1/scripts/owa.mailindex.a7276aab.js"
+          target/debug/moli fetch --dump json --tls-profile chrome152 "$url" | grep -q '"status": 200'
