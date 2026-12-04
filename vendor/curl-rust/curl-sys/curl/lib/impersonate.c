@@ -9,8 +9,14 @@ const struct impersonate_opts impersonations[] = {
     .ciphers = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA",
     .httpversion = CURL_HTTP_VERSION_2_0,
     .ssl_version = CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_DEFAULT,
-    .curves = "X25519MLKEM768:X25519:P-256:P-384",
-    .http3_curves = "X25519MLKEM768:X25519:P-256:P-384",
+    /* X25519MLKEM768 (hybrid post-quantum, group 0x11ec) is intentionally
+     * omitted. AWS-LC's hybrid ML-KEM key share is rejected by some CDNs
+     * (e.g. res.public.onecdn.static.microsoft) with
+     * SSLV3_ALERT_ILLEGAL_PARAMETER, which prevents Outlook from booting.
+     * The remaining classical groups keep the pinned JA4/Akamai fingerprint
+     * unchanged (verified by scripts/check_fingerprint.py). */
+    .curves = "X25519:P-256:P-384",
+    .http3_curves = "X25519:P-256:P-384",
     .sig_hash_algs = "mldsa44:mldsa65:mldsa87:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512",
     .cert_compression = "brotli",
     .tls_delegated_credentials = NULL,
