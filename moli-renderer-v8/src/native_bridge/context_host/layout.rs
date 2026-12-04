@@ -100,8 +100,31 @@ impl PageScriptHost {
         self.layout_policy = policy;
     }
 
-    pub(crate) const fn layout_policy(&self) -> moli_page_types::LayoutPolicy {
+    pub(crate) fn layout_policy(&self) -> moli_page_types::LayoutPolicy {
         self.layout_policy
+    }
+
+    /// Publish a layout snapshot only when none exists yet.
+    ///
+    /// ResizeObserver sampling uses this so the first observation measures a
+    /// real box, but later deliveries never force a fresh layout pass. Under
+    /// the Live policy, forcing a pass on every observer delivery creates a
+    /// feedback loop (observers fire after layout, a forced pass invalidates
+    /// them again) that starves animation frames.
+    pub(crate) fn ensure_first_layout_only(&self) -> Result<(), LayoutError> {
+        if !self.layout_policy.uses_real_layout() {
+            return Ok(());
+        }
+        let document = self.document_handle();
+        if self
+            .document_layout_state
+            .borrow()
+            .latest_layout(document)
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.ensure_initial_layout()
     }
 
     pub(crate) fn set_scrollbars_hidden(&mut self, hidden: bool) -> bool {

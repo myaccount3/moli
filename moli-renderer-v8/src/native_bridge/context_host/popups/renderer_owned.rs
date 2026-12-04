@@ -24,8 +24,15 @@ impl OpenedRendererWindow<'_> {
         if url.scheme() != "javascript" {
             return false;
         }
-        let host = crate::util::context_host_ptr_from_window_object(scope, self.window_proxy)
-            .expect("a related Window retains its native host");
+        // A related Window staged during creator-family construction may not
+        // have an attached native host yet (for example, a popup initiated by
+        // a child frame). Without a live host there is no renderer queue that
+        // can run the javascript: URL, so fall back to the ordinary network
+        // navigation instead of aborting the whole process.
+        let Some(host) = crate::util::context_host_ptr_from_window_object(scope, self.window_proxy)
+        else {
+            return false;
+        };
         // Javascript URLs belong to the target's renderer task queue. They
         // must run after the opening script returns, without a network load.
         unsafe { &mut *host }.record_pending_location_navigation(url, None);
@@ -294,10 +301,20 @@ impl PageScriptHost {
         let (pending, window_proxy) =
             allocator.stage_in_scope(scope, &environment, &self.bridge.bindings, init)?;
         if !policy.sandbox.forces_opaque_origin {
-            let target = crate::util::context_host_ptr_from_window_object(scope, window_proxy)
-                .expect("a related Window retains its native host");
-            unsafe { &mut *target }.document_domain_override =
-                self.inherited_document_domain(creator_child_handle);
+            // Propagating document.domain to a newly staged related Window is
+            // an optimization for the common same-realm case. The WindowProxy
+            // can be created without an attached native host (for example a
+            // popup initiated from a child frame, whose proxy creation context
+            // is still detached). In that case the domain override can be
+            // applied when the destination Document commits; it must never
+            // abort the renderer. The same-origin probe above already treats
+            // a missing host as a non-fatal condition.
+            if let Some(target) =
+                crate::util::context_host_ptr_from_window_object(scope, window_proxy)
+            {
+                unsafe { &mut *target }.document_domain_override =
+                    self.inherited_document_domain(creator_child_handle);
+            }
         }
         Ok(OpenedRendererWindow {
             window_proxy,
