@@ -390,6 +390,13 @@ fn build_resize_observer_entries<'s>(
                 .copied()
                 .map(|source| moli_layout::LayoutQuery::ResizeObserverMetrics { source }),
         );
+        // Publish the first layout on demand so a target observed before any
+        // snapshot exists reports a real box instead of a fabricated 0x0.
+        // Later deliveries must reuse the published snapshot: forcing a fresh
+        // pass on every observer delivery (the generic `observable_geometry_batch`
+        // path) makes observers re-fire under the Live policy and starves
+        // animation frames.
+        runtime.ensure_first_layout_only()?;
         let answers = match crate::native_bridge::element::published_geometry_batch(
             runtime,
             document,

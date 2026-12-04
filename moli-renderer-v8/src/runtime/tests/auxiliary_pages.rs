@@ -118,6 +118,92 @@ async fn nested_srcdoc_popup_requests_use_the_ancestor_document_referrer_url() {
     page.close_async().await.unwrap();
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn child_frame_blank_link_popup_still_opens_with_browser_owned_factory() {
+    // Guard the browser-owned auxiliary factory path: a real mouse press and
+    // release on a target=_blank link inside a child frame must still stage
+    // and publish one auxiliary Page. The related-Window host lookup in this
+    // path is deliberately non-fatal (see renderer_owned.rs) because a
+    // detached proxy must not abort the renderer.
+    let runtime = initialize_layout_test_runtime();
+    runtime
+        .browser_context_runtime()
+        .delegate_auxiliary_document_responses_to_browser();
+    let (tx, mut rx) = renderer_external_activity_test_channel();
+    runtime.set_renderer_output_transport_sender(tx);
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let source = url::Url::parse("https://source.test/page.html").unwrap();
+
+    let child = r#"<!doctype html><body>
+        <a id="blank" href="https://destination.test/popup" target="_blank"
+           style="display:block;width:200px;height:80px">open</a>
+        </body>"#;
+    let child_literal = serde_json::to_string(child).expect("child HTML literal");
+    let html = format!(
+        "<!doctype html><body><iframe id='frame' style='position:absolute;left:0;top:0;border:0;width:400px;height:200px'></iframe><script>frame.srcdoc={child_literal};</script></body>"
+    );
+    let mut page = create_test_html_page_with_navigation_dispatch(
+        &runtime,
+        &loader,
+        source.clone(),
+        &html,
+        RendererTopLevelNavigationDispatch::DelegateToBrowser,
+    )
+    .await;
+    capture_screenshot_for_renderer_page(&page).await;
+
+    // Confirm the hit target is the child-frame link, then publish geometry so
+    // the real mouse press/release below reaches the link like Playwright does.
+    let (hit, _) = page
+        .run_async_command(RendererPageCommand::EvaluateExpression {
+            expression:
+                "document.getElementById('frame').contentDocument.elementFromPoint(30,30).id"
+                    .to_owned(),
+            await_promise: false,
+        })
+        .await
+        .expect("child frame hit preflight");
+    assert_eq!(renderer_json_value(hit), Some(serde_json::json!("blank")));
+    page.run_async_command(RendererPageCommand::EvaluateExpression {
+        expression: "document.elementFromPoint(0, 0); true".to_owned(),
+        await_promise: false,
+    })
+    .await
+    .expect("publish root geometry before mouse input");
+
+    rx.drain();
+    for (event_name, button, buttons) in [("mousedown", 0, 1), ("mouseup", 0, 0)] {
+        let (reply, _) = page
+            .run_async_command(RendererPageCommand::DispatchMouseEventAtPoint {
+                x: 30.0,
+                y: 30.0,
+                event_name: event_name.to_owned(),
+                button,
+                buttons: Some(buttons),
+                click_count: 1,
+                delta_x: 0.0,
+                delta_y: 0.0,
+                pointer: RendererPointerEventProperties::default(),
+                modifiers: 0,
+                intercept_drags: false,
+            })
+            .await
+            .expect("child frame blank-link mouse input should not abort the renderer");
+        let RendererPageReply::InputDispatchOutcome(_) = reply else {
+            panic!("expected input dispatch outcome");
+        };
+    }
+
+    let activations = popup_activations_for_page(&rx.drain(), &page);
+    assert_eq!(
+        activations.len(),
+        1,
+        "the child-frame target=_blank link must still request one auxiliary Page"
+    );
+    assert_eq!(activations[0].url(), "https://destination.test/popup");
+    page.close_async().await.expect("close fixture");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opaque_popup_initiators_do_not_send_a_referrer_from_their_http_url() {
     let runtime = JsRuntime::initialize();

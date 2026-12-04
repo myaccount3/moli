@@ -56,6 +56,35 @@ async fn resize_observer_entries_preserve_webidl_snapshots_and_callback_realms()
 }
 
 #[test]
+fn resize_observer_measures_real_layout_before_any_snapshot_exists() {
+    // Regression: observations sampled `published_geometry_batch`, which only
+    // reads an existing snapshot. When none existed the target fell back to a
+    // fabricated 0x0 and that value was stored as the last reported size, so
+    // the real box was never delivered. Pages that render from the measurement
+    // (OWA's responsive header, virtualized grids) then re-rendered in a loop.
+    let mut vm = new_storage_html_test_vm("https://resize-first-measure.test/");
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
+    vm.eval(
+        r#"
+        document.body.innerHTML='<div id=target style="width:300px;height:120px"></div>';
+        window.samples=[];
+        window.observer=new ResizeObserver(entries=>samples.push(...entries.map(e=>[
+            e.contentRect.width,e.contentRect.height
+        ])));
+        observer.observe(document.getElementById('target'));
+        "#,
+    )
+    .unwrap();
+    // The observation must publish the first layout on demand and report the
+    // real box, without a prior explicit refresh_layout_for_test call.
+    assert_eq!(vm.eval("JSON.stringify(samples)").unwrap(), "[[300,120]]");
+    assert!(
+        vm.layout_pass_observability_for_test().1 > 0,
+        "the first RO observation must measure a real layout pass"
+    );
+}
+
+#[test]
 fn ondemand_ro_uses_published_css_box_axes_and_unzoomed_dimensions() {
     let mut vm = new_storage_html_test_vm("https://resize-published-axis.test/");
     vm.set_layout_policy(moli_page_types::LayoutPolicy::OnDemand);
