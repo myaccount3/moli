@@ -47,5 +47,8 @@ async fn rust_cdp_p0_storage_clear_data_for_origin_clears_matching_cookies() {
         .iter()
         .map(|cookie| cookie["name"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
-    assert_eq!(names, vec!["sibling", "other"]);
+    // `shared` is a host-only cookie for example.com (bare domain in
+    // Storage.setCookies), invisible to app.example.com, so clearing that
+    // origin's data leaves it intact -- verified against real Chromium.
+    assert_eq!(names, vec!["shared", "sibling", "other"]);
 }

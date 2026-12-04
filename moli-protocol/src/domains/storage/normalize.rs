@@ -113,9 +113,15 @@ pub(super) fn normalize_cookie_param(
     let (domain, host_only) = match (param.domain.as_deref(), request_host.as_deref()) {
         (Some(domain), maybe_host) => {
             let trimmed = domain.trim();
-            // Chromium accepts both `example.com` and `.example.com` on the
-            // structured write surface, then canonicalizes by dropping the
-            // legacy leading dot before backend validation.
+            // CDP's structured `domain` field encodes the host-only flag in
+            // the leading dot, unlike a Set-Cookie header's Domain attribute
+            // (where the dot is a merely ignored legacy nicety). Chromium's
+            // `GetCookieDomainWithString`/`DomainIsHostOnly` treats a domain
+            // without a leading dot as a host-only cookie and one with a
+            // leading dot as a domain cookie. Derive host_only from the raw
+            // string *before* canonicalizing away the dot, so that a
+            // storage_state round-trip preserves the distinction.
+            let host_only = !trimmed.starts_with('.');
             let normalized_domain = trimmed.trim_start_matches('.').to_ascii_lowercase();
             if normalized_domain.is_empty() {
                 rejection_reasons.push(StoredCookieSetRejectionReason::UnspecifiedDomain);
@@ -125,7 +131,7 @@ pub(super) fn normalize_cookie_param(
             {
                 rejection_reasons.push(StoredCookieSetRejectionReason::DomainMismatch);
             }
-            (normalized_domain, false)
+            (normalized_domain, host_only)
         }
         (None, Some(host)) => (host.to_owned(), true),
         (None, None) => {
