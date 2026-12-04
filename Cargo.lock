@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "moli"
-version = "1.1.24+tls.4"
+version = "1.1.24+tls.5"
 dependencies = [
  "anyhow",
  "axum",
