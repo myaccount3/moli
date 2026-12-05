@@ -25,6 +25,11 @@ pub(super) struct DocumentStyleWorld {
     pub(super) document_state: StyleDocumentState,
     pub(super) pending_invalidations: PendingStyleInvalidations,
     pub(super) pending_structural_mutations: PendingStructuralStyleMutations,
+    /// Batched `style`/CSS-custom-property attribute mutations. Planning the
+    /// Stylo dependency queries for these is expensive; Fluent UI writes many
+    /// of them in one task, so defer planning until the turn-exit drain and
+    /// plan the whole batch once.
+    pub(super) pending_attribute_mutations: PendingStructuralStyleMutations,
     pub(super) pseudo_style_cache: PseudoStyleCache,
     pub(super) owner_style_sheet_sources: RefCell<OwnerStyleSheetSources>,
     pub(super) linked_stylesheet_sources: RefCell<LinkedStylesheetSources>,
@@ -48,6 +53,7 @@ impl DocumentStyleWorld {
             document_state: StyleDocumentState::new(),
             pending_invalidations: PendingStyleInvalidations::new(),
             pending_structural_mutations: PendingStructuralStyleMutations::new(),
+            pending_attribute_mutations: PendingStructuralStyleMutations::new(),
             pseudo_style_cache: PseudoStyleCache::new(),
             owner_style_sheet_sources: RefCell::new(OwnerStyleSheetSources::default()),
             linked_stylesheet_sources: RefCell::new(LinkedStylesheetSources::default()),
@@ -60,6 +66,7 @@ impl DocumentStyleWorld {
         self.registered_custom_properties.clear();
         self.pending_invalidations.clear();
         self.pending_structural_mutations.clear();
+        self.pending_attribute_mutations.clear();
         self.pseudo_style_cache.clear();
         self.document_state.clear_retained_style_system();
         self.document_state.bump_source_set_generation();

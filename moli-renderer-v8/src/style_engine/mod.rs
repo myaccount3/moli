@@ -693,6 +693,16 @@ impl MoliStyleEngine {
             .effect_count_for_test()
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_attribute_style_mutation_effect_count_for_document_for_test(
+        &self,
+        document: DomHandle,
+    ) -> usize {
+        self.world_for_document(document)
+            .pending_attribute_mutations
+            .effect_count_for_test()
+    }
+
     pub(in crate::style_engine) fn invalidation_cleanup_for_world<'a>(
         &'a self,
         world: &'a DocumentStyleWorld,
@@ -821,6 +831,7 @@ impl MoliStyleEngine {
     ) {
         let world = self.world_for_document(document);
         self.flush_pending_structural_mutations_for_world(host, document, &world);
+        self.flush_pending_attribute_mutations_for_world(host, document, &world);
         let pending = world.pending_invalidations.take();
         let source_stores = world.borrow_source_stores();
         drain_style_invalidations(

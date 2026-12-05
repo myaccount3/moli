@@ -100,6 +100,22 @@ impl MoliStyleEngine {
                     .unwrap_or_default();
                 continue;
             }
+            if style_mutation_effects_are_all_inline_style(document_effects) {
+                // Batch inline style writes (Fluent UI CSS variables) so the
+                // Stylo dependency-query plan is built once per task. The
+                // visual input epoch is still bumped eagerly so any geometry
+                // or computed-style read this task observes the change.
+                let deferred_started = profile_enabled.then(std::time::Instant::now);
+                world.document_state.note_style_input_change();
+                self.invalidate_detached_style_subtrees_for_mutations(host, document_effects);
+                world
+                    .pending_attribute_mutations
+                    .push(document_effects, emulated_media, viewport);
+                deferred_us += deferred_started
+                    .map(|started| started.elapsed().as_micros())
+                    .unwrap_or_default();
+                continue;
+            }
             let detached_cleanup_started = profile_enabled.then(std::time::Instant::now);
             self.invalidate_detached_style_subtrees_for_mutations(host, document_effects);
             detached_cleanup_us += detached_cleanup_started
@@ -203,6 +219,24 @@ impl MoliStyleEngine {
                     total_us,
                 );
             }
+        }
+    }
+
+    pub(super) fn flush_pending_attribute_mutations_for_world(
+        &self,
+        host: &DomHost,
+        _document: DomHandle,
+        world: &DocumentStyleWorld,
+    ) {
+        for group in world.pending_attribute_mutations.take() {
+            self.queue_style_invalidation_for_mutations(
+                world,
+                host,
+                &group.effects,
+                &group.effects,
+                &group.emulated_media,
+                group.viewport,
+            );
         }
     }
 
@@ -626,6 +660,23 @@ fn world_has_style_state(engine: &MoliStyleEngine, world: &DocumentStyleWorld) -
 
 fn should_defer_structural_mutations(effects: &[StyleMutationEffect]) -> bool {
     super::mutation_effect::style_mutation_effects_are_child_list_structural(effects)
+}
+
+/// Whether an effect batch consists solely of inline `style` attribute writes.
+///
+/// These are self-contained: their invalidation is a subtree root on the
+/// mutated element, and the epoch bump already happens eagerly. Deferring the
+/// expensive Stylo dependency-query planning until the turn-exit drain lets a
+/// Fluent UI batch of CSS-variable writes plan once instead of per write.
+fn style_mutation_effects_are_all_inline_style(effects: &[StyleMutationEffect]) -> bool {
+    !effects.is_empty()
+        && effects.iter().all(|effect| {
+            matches!(
+                effect,
+                StyleMutationEffect::Attribute { name, .. }
+                    if name.eq_ignore_ascii_case("style")
+            )
+        })
 }
 
 #[inline]

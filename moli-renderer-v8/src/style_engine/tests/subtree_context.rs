@@ -338,6 +338,57 @@ fn pending_attribute_mutation_invalidations_merge_for_batch_drain() {
     );
 }
 #[test]
+fn inline_style_attribute_mutations_are_batched_until_drain() {
+    // Inline `style` writes (Fluent UI CSS variables) are the hot path for a
+    // React batch update. Planning their Stylo dependency queries is
+    // expensive, so they must be deferred and planned once per task instead
+    // of once per write.
+    let mut host = test_host();
+    let document = host.document_handle();
+    let target = host.create_element("div");
+    assert!(host.append_child(document, target));
+
+    let mut engine = MoliStyleEngine::new();
+    // A retained style system must exist, otherwise mutations are dropped by
+    // the no-cached-style fast path before they reach the batching logic.
+    let inputs = FullStyleWorldSnapshot::default();
+    let key = StyleWorldKey::new(&inputs, None);
+    engine.ensure_retained_style_system_for_document(&host, document, key, &inputs);
+    let media = crate::protocol_types::EmulatedMediaOverrides::default();
+
+    for value in ["--a:1px", "--a:2px", "--a:3px"] {
+        engine.invalidate_for_mutations(
+            &host,
+            &[StyleMutationEffect::Attribute {
+                element: target,
+                name: "style".into(),
+                old_value: None,
+                new_value: Some(value.into()),
+            }],
+            &media,
+        );
+    }
+
+    // Nothing was planned eagerly: both the pending-invalidation work items
+    // and the deferred attribute batch are separate counters.
+    assert_eq!(
+        engine.pending_style_invalidation_work_item_count_for_document_for_test(document),
+        0
+    );
+    assert_eq!(
+        engine.pending_attribute_style_mutation_effect_count_for_document_for_test(document),
+        3
+    );
+
+    // The drain plans the whole batch at once.
+    engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
+    assert_eq!(
+        engine.pending_attribute_style_mutation_effect_count_for_document_for_test(document),
+        0
+    );
+}
+
+#[test]
 fn style_subtree_membership_crosses_shadow_root_to_host_without_crossing_siblings() {
     let mut host = test_host();
     let document = host.document_handle();
