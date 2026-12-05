@@ -141,6 +141,7 @@ impl MoliStyleEngine {
                     target: "moli_cpu_profile",
                     stage = "style_invalidate_mutations",
                     effect_count = effects.len(),
+                    effect_kinds = %style_mutation_effect_kinds(effects),
                     document_count,
                     grouping_us,
                     no_cached_style_us,
@@ -211,6 +212,7 @@ impl MoliStyleEngine {
                     target: "moli_cpu_profile",
                     stage = "queue_style_invalidation_for_mutations",
                     effect_count = effects.len(),
+                    effect_kinds = %style_mutation_effect_kinds(effects),
                     source_scope_us,
                     pending_effects_us,
                     queue_scope_us = queue_scope_started
@@ -677,6 +679,34 @@ fn style_mutation_effects_are_all_inline_style(effects: &[StyleMutationEffect]) 
                     if name.eq_ignore_ascii_case("style")
             )
         })
+}
+
+/// Diagnostic rendering of mutation effect kinds for CPU-profile logs. This
+/// is deliberately cheap and only called when profiling is enabled and the
+/// stage already exceeded its log threshold.
+fn style_mutation_effect_kinds(effects: &[StyleMutationEffect]) -> String {
+    let mut kinds = String::new();
+    for effect in effects {
+        let kind = match effect {
+            StyleMutationEffect::Attribute { name, .. } => {
+                std::borrow::Cow::Owned(format!("attr:{name}"))
+            }
+            StyleMutationEffect::CharacterData { .. } => "character-data".into(),
+            StyleMutationEffect::SlotAssignment { .. } => "slot-assignment".into(),
+            StyleMutationEffect::ChildList { .. } => "child-list".into(),
+            StyleMutationEffect::ConnectedSubtrees { roots } => {
+                std::borrow::Cow::Owned(format!("connected:{}", roots.len()))
+            }
+            StyleMutationEffect::DisconnectedSubtrees { roots } => {
+                std::borrow::Cow::Owned(format!("disconnected:{}", roots.len()))
+            }
+        };
+        if !kinds.is_empty() {
+            kinds.push(',');
+        }
+        kinds.push_str(&kind);
+    }
+    kinds
 }
 
 #[inline]
