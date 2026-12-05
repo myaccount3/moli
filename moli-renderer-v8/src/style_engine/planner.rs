@@ -149,17 +149,27 @@ fn retained_target_queries_for_pending_cause(
     cause: &PendingStyleInvalidationCause,
     source_scope: &StyleSourceScope,
 ) -> Option<Vec<PendingStyleInvalidationTargetQueries>> {
+    let profile_enabled = moli_trace::cpu_profile_enabled();
+    let snap_started = profile_enabled.then(std::time::Instant::now);
     let mutation_snapshot =
         moli_style_mutation_snapshot_for_pending_cause(host, dom_adapter, cause)
             .unwrap_or_default();
-    let base = retained_base_query_plan_for_pending_cause(host, cause, &mutation_snapshot)?;
+    let snap_us = snap_started
+        .map(|s| s.elapsed().as_micros())
+        .unwrap_or_default();
+    let base_started = profile_enabled.then(std::time::Instant::now);
+    let base_option = retained_base_query_plan_for_pending_cause(host, cause, &mutation_snapshot);
+    let base_us = base_started
+        .map(|s| s.elapsed().as_micros())
+        .unwrap_or_default();
+    let base = base_option?;
     let cause_fallback = PendingCauseFallback::from_cause(host, cause);
     let request_context = retained_source_dependency_request_context_for_pending_cause(
         host,
         cause,
         &mutation_snapshot,
     );
-    Some(base.target_queries(
+    let target_queries = base.target_queries(
         host,
         source_stores,
         emulated_media,
@@ -169,7 +179,16 @@ fn retained_target_queries_for_pending_cause(
         &request_context,
         source_scope,
         &mutation_snapshot,
-    ))
+    );
+    if profile_enabled {
+        tracing::info!(
+            target: "moli_cpu_profile",
+            stage = "retained_plan_phases",
+            snap_us,
+            base_us,
+        );
+    }
+    Some(target_queries)
 }
 
 fn retained_source_dependency_request_context_for_pending_cause<'a>(

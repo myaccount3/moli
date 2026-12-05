@@ -132,21 +132,37 @@ impl RetainedBaseQueryPlan {
         source_scope: &StyleSourceScope,
         mutation_snapshot: &MoliMutationSnapshot,
     ) -> Vec<PendingStyleInvalidationTargetQueries> {
+        let profile_enabled = moli_trace::cpu_profile_enabled();
+        let total_started = profile_enabled.then(std::time::Instant::now);
         if self.request_plan.is_empty() {
             return self.fallback_target_queries_for_empty_queries(host, cause_fallback);
         }
+        let match_started = profile_enabled.then(std::time::Instant::now);
         if self.can_skip_for_missing_dependency_match(cause_fallback)
             && !source_stores.has_dependency_match_for_request_plan(host, &self.request_plan)
         {
             return Vec::new();
         }
+        let match_us = match_started
+            .map(|s| s.elapsed().as_micros())
+            .unwrap_or_default();
 
+        let requests_started = profile_enabled.then(std::time::Instant::now);
         let requests = self
             .request_plan
             .source_dependency_requests(request_context);
+        let requests_us = requests_started
+            .map(|s| s.elapsed().as_micros())
+            .unwrap_or_default();
+        let request_count = requests.len();
         debug_assert_eq!(source_stores.document(), document);
+        let sources_started = profile_enabled.then(std::time::Instant::now);
         let matching_sources =
             source_stores.matching_dependency_sources(host, source_scope, emulated_media, viewport);
+        let sources_us = sources_started
+            .map(|s| s.elapsed().as_micros())
+            .unwrap_or_default();
+        let source_count = matching_sources.len();
         if matching_sources.is_empty() && source_stores.has_document_retained_sources(host) {
             return cause_fallback.target_queries_for_source_scope(host, source_scope);
         }
@@ -163,6 +179,7 @@ impl RetainedBaseQueryPlan {
             .iter()
             .copied()
             .collect::<Vec<_>>();
+        let batch_started = profile_enabled.then(std::time::Instant::now);
         let target_plan = pending_target_queries_for_source_dependency_requests(
             host,
             &matching_sources,
@@ -173,6 +190,25 @@ impl RetainedBaseQueryPlan {
                 &relative_previous_sibling_cleanup_roots,
             ),
         );
+        let batch_us = batch_started
+            .map(|s| s.elapsed().as_micros())
+            .unwrap_or_default();
+        if let Some(started) = total_started {
+            let total_us = started.elapsed().as_micros();
+            if total_us >= 500 {
+                tracing::info!(
+                    target: "moli_cpu_profile",
+                    stage = "retained_target_queries",
+                    request_count,
+                    source_count,
+                    match_us,
+                    requests_us,
+                    sources_us,
+                    batch_us,
+                    total_us,
+                );
+            }
+        }
         let resolution = target_plan.into_target_queries(host, cause_fallback);
         let mut target_queries = match resolution {
             SourceDependencyTargetPlanResolution::Finalized(target_queries) => {
